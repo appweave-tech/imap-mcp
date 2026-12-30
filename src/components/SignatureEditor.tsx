@@ -41,11 +41,13 @@ export function SignatureEditor({
     },
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     immediatelyRender: false,
+    // The toolbar shows what is active at the cursor.
+    shouldRerenderOnTransaction: true,
   });
 
   useEffect(() => {
     if (mode === "wysiwyg" && editor && value !== editor.getHTML()) {
-      editor.commands.setContent(value, false);
+      editor.commands.setContent(value, { emitUpdate: false });
     }
   }, [value, editor, mode]);
 
@@ -55,7 +57,7 @@ export function SignatureEditor({
 
   function switchToWysiwyg() {
     onChange(htmlDraft);
-    editor?.commands.setContent(htmlDraft, false);
+    editor?.commands.setContent(htmlDraft, { emitUpdate: false });
     setMode("wysiwyg");
   }
 

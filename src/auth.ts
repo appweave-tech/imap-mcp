@@ -19,7 +19,7 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
       idToken: false,
     },
   ],
-  pages: { signIn: "/sign-in" },
+  pages: { signIn: "/sign-in", error: "/sign-in" },
   session: { strategy: "jwt", maxAge: 7 * 24 * 60 * 60 },
   callbacks: {
     signIn({ profile }) {

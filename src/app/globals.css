@@ -267,6 +267,8 @@ textarea {
 
 .topnav {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   padding: 14px 0;
@@ -296,6 +298,7 @@ textarea {
 }
 .topnav-links {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }

@@ -10,6 +10,5 @@ export default auth((request) => {
 });
 
 export const config = {
-  runtime: "nodejs",
   matcher: ["/accounts/:path*", "/calendars/:path*", "/connect/:path*"],
 };
