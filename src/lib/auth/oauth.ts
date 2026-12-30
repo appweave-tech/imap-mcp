@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { oauthAuthCodes, oauthConnections, oauthTokens, users } from "@/lib/db/schema";
+import { oauthAuthCodes, oauthConnections, oauthTokens } from "@/lib/db/schema";
 import { toAccessLevel, type AccessLevel } from "./access";
-import { isAllowedEmail } from "./allowlist";
+import { permittedUser } from "./permission";
 
 const AUTH_CODE_TTL_SECONDS = 5 * 60;
 /** A just-replaced refresh token still works this long, in case the reply carrying the new one was lost. */
@@ -179,11 +179,9 @@ export async function resolveAccessToken(token: string): Promise<AppIdentity | n
       userId: oauthConnections.userId,
       access: oauthConnections.access,
       lastUsedAt: oauthConnections.lastUsedAt,
-      email: users.email,
     })
     .from(oauthTokens)
     .innerJoin(oauthConnections, eq(oauthTokens.connectionId, oauthConnections.id))
-    .innerJoin(users, eq(oauthConnections.userId, users.id))
     .where(
       and(
         eq(oauthTokens.accessTokenHash, sha256(token)),
@@ -194,7 +192,7 @@ export async function resolveAccessToken(token: string): Promise<AppIdentity | n
     )
     .limit(1);
   const access = toAccessLevel(row?.access);
-  if (!row || !access || !isAllowedEmail(row.email)) return null;
+  if (!row || !access || !(await permittedUser({ id: row.userId }))) return null;
   if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > 60_000) {
     await db.update(oauthConnections).set({ lastUsedAt: new Date() }).where(eq(oauthConnections.id, row.connectionId));
   }

@@ -17,8 +17,12 @@ export const users = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     // Keep the existing column so deployments can reuse their database.
     authIdentity: text("clerk_user_id").notNull(),
-    // Checked against ALLOWED_EMAILS on every app request, so removing someone cuts their apps off too.
     email: text("email"),
+    // The role ZITADEL last confirmed, and when. See src/lib/auth/permission.ts.
+    verifiedRole: text("verified_role"),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    // Lets us ask ZITADEL again without the person signing in. Encrypted like mailbox passwords.
+    refreshTokenEnc: text("refresh_token_enc"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("users_clerk_user_id_idx").on(t.authIdentity)],

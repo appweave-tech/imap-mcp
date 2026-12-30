@@ -1,7 +1,7 @@
-# AppWeave production stack (Komodo + Traefik).
+# AppWeave production stack (Komodo + Traefik, on appweave-internal-services).
 # The upstream docker-compose.yml is left alone so upstream merges stay clean.
 services:
-  db:
+  imap-mcp-db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: mcp
@@ -18,7 +18,7 @@ services:
     networks:
       - internal
 
-  app:
+  imap-mcp:
     image: registry.appweave.tech/appweave-labs/docker/imap-mcp:${IMAGE_TAG:-main}
     environment:
       NEXT_PUBLIC_APP_URL: https://mail-mcp.appweave.tech
@@ -26,14 +26,15 @@ services:
       AUTH_ZITADEL_ISSUER: ${AUTH_ZITADEL_ISSUER:?set AUTH_ZITADEL_ISSUER}
       AUTH_ZITADEL_ID: ${AUTH_ZITADEL_ID:?set AUTH_ZITADEL_ID}
       AUTH_ZITADEL_SECRET: ${AUTH_ZITADEL_SECRET:?set AUTH_ZITADEL_SECRET}
-      # Who may sign in, separated by commas. Nobody else gets in, even with a ZITADEL account.
-      ALLOWED_EMAILS: ${ALLOWED_EMAILS:?set ALLOWED_EMAILS}
+      # Who may sign in: this role in the ZITADEL project. ALLOWED_EMAILS narrows it further, if set.
+      REQUIRED_ROLE: ${REQUIRED_ROLE:-mail-user}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
       # Encrypts the saved mailbox passwords. Back it up: losing it means re-adding every mailbox.
       MCP_MASTER_KEY: ${MCP_MASTER_KEY:?set MCP_MASTER_KEY}
-      DATABASE_URL: postgres://mcp:${DB_PASSWORD}@db:5432/mcp
+      DATABASE_URL: postgres://mcp:${DB_PASSWORD}@imap-mcp-db:5432/mcp
     depends_on:
-      db:
+      imap-mcp-db:
         condition: service_healthy
     restart: unless-stopped
     security_opt:
@@ -42,13 +43,13 @@ services:
       - ALL
     networks:
       - internal
-      - proxy
+      - appweave-network
     labels:
       traefik.enable: "true"
-      traefik.docker.network: proxy
+      traefik.docker.network: appweave-network
       traefik.http.routers.mail-mcp.rule: Host(`mail-mcp.appweave.tech`)
       traefik.http.routers.mail-mcp.entrypoints: websecure
-      traefik.http.routers.mail-mcp.tls.certresolver: le
+      traefik.http.routers.mail-mcp.tls.certresolver: myresolver
       traefik.http.routers.mail-mcp.middlewares: mail-mcp-limit
       traefik.http.middlewares.mail-mcp-limit.ratelimit.average: "20"
       traefik.http.middlewares.mail-mcp-limit.ratelimit.burst: "60"
@@ -56,7 +57,8 @@ services:
 
 networks:
   internal:
-  proxy:
+  appweave-network:
+    name: appweave-network
     external: true
 
 volumes:

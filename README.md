@@ -104,10 +104,19 @@ enable Development Mode on the ZITADEL application.
 | `AUTH_ZITADEL_ISSUER` | Exact issuer URL from your ZITADEL discovery document |
 | `AUTH_ZITADEL_ID` | Web application's client ID |
 | `AUTH_ZITADEL_SECRET` | Web application's client secret |
-| `ALLOWED_EMAILS` | Emails that may sign in, separated by commas. Must be verified in ZITADEL. Empty lets nobody in. |
+| `REQUIRED_ROLE` | Role in the ZITADEL project that lets someone in, such as `mail-user` |
+| `ALLOWED_EMAILS` | Emails that may sign in, separated by commas. Must be verified in ZITADEL. |
 | `SERVICE_PASSWORD_64_POSTGRES` | Coolify-generated Postgres password |
 | `SERVICE_REALBASE64_32_AUTH` | Coolify-generated session secret |
 | `SERVICE_REALBASE64_32_MCPMASTER` | Coolify-generated encryption key. Back it up. |
+
+Set `REQUIRED_ROLE`, `ALLOWED_EMAILS` or both. With both, both must match. With neither, nobody can sign in.
+
+To use a role, in ZITADEL:
+
+1. Add the role to the project and assign it to the people who need it.
+2. Turn on **Refresh Token** under the application's grant types. The server uses it to check the role again
+   every 10 minutes, without anyone signing in.
 
 Store credentials in your deployment's environment settings or local `.env`.
 For local Compose, generate the Postgres password with `openssl rand -hex 32`
@@ -344,7 +353,8 @@ The `users.clerk_user_id` column retains its original name for compatibility
 with existing databases. New rows store the ZITADEL identity in that column.
 
 ```
-users(id, clerk_user_id UNIQUE, email)
+users(id, clerk_user_id UNIQUE, email, verified_role, verified_at,
+      refresh_token_enc)
 mail_accounts(id, user_id, label, email,
               imap_{host,port,secure,user,password_enc},
               smtp_{host,port,secure,user,password_enc},
@@ -368,7 +378,9 @@ oauth_connection_tokens(id, connection_id, access_token_hash UNIQUE,
 - Passwords are never returned from the REST API — only their encrypted blob is stored.
 - Access tokens are **opaque** random strings; DB stores only their SHA-256.
 - Refresh tokens rotate on every use. An old one used again after a minute means it leaked, so the app is disconnected. The same goes for a login code used twice.
-- Only emails in `ALLOWED_EMAILS` can sign in. Removing one ends that person's session and cuts off their apps.
+- Only people with `REQUIRED_ROLE`, or listed in `ALLOWED_EMAILS`, can sign in.
+- Taking the role away in ZITADEL ends the person's session and disconnects their apps within about 10 minutes. While ZITADEL can't be reached, the last good check counts for up to an hour. Sign-ins ZITADEL has ended need a new one.
+- ZITADEL refresh tokens are stored encrypted, like mailbox passwords.
 - Apps can only return to Claude's callback URLs or to `localhost`, and a signed-in person must approve each one. Other sites can't frame the approval page.
 - Registering an app stores nothing: the client ID carries its details, signed with a key derived from `MCP_MASTER_KEY`.
 - Mailbox passwords are only sent over TLS. A server that doesn't offer it is refused.
