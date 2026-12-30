@@ -4,8 +4,20 @@ import { registerClient } from "@/lib/auth/oauth";
 
 export const dynamic = "force-dynamic";
 
+// Only Claude's callback URLs may register. Without this, any site could
+// register itself and receive a login code through a crafted link.
+const ALLOWED_REDIRECT_URIS = new Set([
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+]);
+
 const schema = z.object({
-  redirect_uris: z.array(z.string().url()).min(1),
+  redirect_uris: z
+    .array(z.string().url())
+    .min(1)
+    .refine((uris) => uris.every((uri) => ALLOWED_REDIRECT_URIS.has(uri)), {
+      message: "redirect_uri not allowed",
+    }),
   client_name: z.string().optional(),
   token_endpoint_auth_method: z.enum(["none", "client_secret_basic", "client_secret_post"]).optional(),
   grant_types: z.array(z.string()).optional(),
