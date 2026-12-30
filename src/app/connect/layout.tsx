@@ -18,6 +18,9 @@ export default async function ConnectLayout({ children }: { children: React.Reac
           <Link href="/connect" className="btn btn-ghost btn-sm">
             Connect to Claude
           </Link>
+          <Link href="/connect/apps" className="btn btn-ghost btn-sm">
+            Connected apps
+          </Link>
           <SignOutButton />
         </div>
       </nav>

@@ -1,14 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
 import { db } from "@/lib/db";
-import {
-  oauthAuthCodes,
-  oauthClients,
-  oauthTokens,
-  type OAuthToken,
-} from "@/lib/db/schema";
+import { oauthAuthCodes, oauthConnections, oauthTokens, users } from "@/lib/db/schema";
+import { toAccessLevel, type AccessLevel } from "./access";
+import { isAllowedEmail } from "./allowlist";
 
-const AUTH_CODE_TTL_SECONDS = 10 * 60;
+const AUTH_CODE_TTL_SECONDS = 5 * 60;
+/** A just-replaced refresh token still works this long, in case the reply carrying the new one was lost. */
+const REFRESH_GRACE_SECONDS = 60;
 
 function accessTokenTtl(): number {
   return Number(process.env.OAUTH_ACCESS_TOKEN_TTL ?? 3600);
@@ -31,189 +30,220 @@ export function randomToken(bytes = 32): string {
   return randomBytes(bytes).toString("base64url");
 }
 
-export function verifyPkce(
-  verifier: string,
-  challenge: string,
-  method: string,
-): boolean {
-  if (method === "plain") return verifier === challenge;
-  if (method !== "S256") return false;
-  const digest = createHash("sha256").update(verifier).digest();
-  return digest.toString("base64url") === challenge;
-}
-
-export async function registerClient(input: {
-  redirectUris: string[];
-  name?: string;
-  tokenEndpointAuthMethod?: string;
-}): Promise<{ client_id: string; client_secret?: string }> {
-  const clientId = `mcp_${randomToken(12)}`;
-  const authMethod = input.tokenEndpointAuthMethod ?? "none";
-  let clientSecret: string | undefined;
-  let clientSecretHash: string | null = null;
-  if (authMethod !== "none") {
-    clientSecret = randomToken(32);
-    clientSecretHash = sha256(clientSecret);
-  }
-  await db.insert(oauthClients).values({
-    id: clientId,
-    clientSecretHash,
-    redirectUris: input.redirectUris,
-    name: input.name ?? null,
-    tokenEndpointAuthMethod: authMethod,
-  });
-  return { client_id: clientId, client_secret: clientSecret };
-}
-
-export async function loadClient(clientId: string) {
-  const [row] = await db
-    .select()
-    .from(oauthClients)
-    .where(eq(oauthClients.id, clientId))
-    .limit(1);
-  return row ?? null;
-}
-
-export async function createAuthCode(input: {
-  clientId: string;
+/** Saves the person's "Allow" and returns the one-time code the app swaps for tokens. */
+export async function createConnection(input: {
   userId: string;
+  clientId: string;
+  clientName: string;
   redirectUri: string;
   codeChallenge: string;
-  codeChallengeMethod: string;
-  scope: string | null;
+  access: AccessLevel;
 }): Promise<string> {
   const code = randomToken(32);
-  await db.insert(oauthAuthCodes).values({
-    code,
-    clientId: input.clientId,
-    userId: input.userId,
-    redirectUri: input.redirectUri,
-    codeChallenge: input.codeChallenge,
-    codeChallengeMethod: input.codeChallengeMethod,
-    scope: input.scope,
-    expiresAt: new Date(Date.now() + AUTH_CODE_TTL_SECONDS * 1000),
+  await db.transaction(async (tx) => {
+    const [connection] = await tx
+      .insert(oauthConnections)
+      .values({
+        userId: input.userId,
+        clientId: input.clientId,
+        clientName: input.clientName,
+        redirectHost: new URL(input.redirectUri).host,
+        access: input.access,
+      })
+      .returning({ id: oauthConnections.id });
+    await tx.insert(oauthAuthCodes).values({
+      codeHash: sha256(code),
+      connectionId: connection.id,
+      redirectUri: input.redirectUri,
+      codeChallenge: input.codeChallenge,
+      expiresAt: new Date(Date.now() + AUTH_CODE_TTL_SECONDS * 1000),
+    });
   });
   return code;
 }
 
-export async function consumeAuthCode(
-  code: string,
-): Promise<{
-  clientId: string;
-  userId: string;
-  redirectUri: string;
-  codeChallenge: string;
-  codeChallengeMethod: string;
-  scope: string | null;
-} | null> {
-  const [row] = await db
-    .select()
-    .from(oauthAuthCodes)
-    .where(
-      and(
-        eq(oauthAuthCodes.code, code),
-        isNull(oauthAuthCodes.consumedAt),
-        gt(oauthAuthCodes.expiresAt, new Date()),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
-  await db
-    .update(oauthAuthCodes)
-    .set({ consumedAt: new Date() })
-    .where(eq(oauthAuthCodes.code, code));
-  return {
-    clientId: row.clientId,
-    userId: row.userId,
-    redirectUri: row.redirectUri,
-    codeChallenge: row.codeChallenge,
-    codeChallengeMethod: row.codeChallengeMethod,
-    scope: row.scope,
-  };
-}
-
-export async function issueTokenPair(input: {
-  clientId: string;
-  userId: string;
-  scope: string | null;
-}): Promise<{
+export interface TokenReply {
   access_token: string;
   refresh_token: string;
   expires_in: number;
   token_type: "Bearer";
-  scope: string | null;
-}> {
+  scope: "mcp";
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function issueTokens(tx: Tx, connectionId: string): Promise<TokenReply> {
   const access = randomToken(32);
   const refresh = randomToken(32);
   const accessTtl = accessTokenTtl();
-  const refreshTtl = refreshTokenTtl();
-  await db.insert(oauthTokens).values({
+  await tx.insert(oauthTokens).values({
     accessTokenHash: sha256(access),
     refreshTokenHash: sha256(refresh),
-    clientId: input.clientId,
-    userId: input.userId,
-    scope: input.scope,
+    connectionId,
     accessExpiresAt: new Date(Date.now() + accessTtl * 1000),
-    refreshExpiresAt: new Date(Date.now() + refreshTtl * 1000),
+    refreshExpiresAt: new Date(Date.now() + refreshTokenTtl() * 1000),
   });
+  await tx
+    .delete(oauthTokens)
+    .where(and(eq(oauthTokens.connectionId, connectionId), lt(oauthTokens.refreshExpiresAt, new Date())));
   return {
     access_token: access,
     refresh_token: refresh,
     expires_in: accessTtl,
     token_type: "Bearer",
-    scope: input.scope,
+    scope: "mcp",
   };
 }
 
-export async function resolveAccessToken(access: string): Promise<OAuthToken | null> {
-  const hash = sha256(access);
+/** Locks the connection, so two requests for it can't both succeed. Null when it is gone or disconnected. */
+async function lockConnection(tx: Tx, id: string, clientId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: oauthConnections.id })
+    .from(oauthConnections)
+    .where(
+      and(eq(oauthConnections.id, id), eq(oauthConnections.clientId, clientId), isNull(oauthConnections.revokedAt)),
+    )
+    .for("update");
+  return !!row;
+}
+
+const disconnect = (tx: Tx, id: string) =>
+  tx
+    .update(oauthConnections)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(oauthConnections.id, id), isNull(oauthConnections.revokedAt)));
+
+/** Swaps a code for tokens. It works once, only for the app it was issued to. Null means refused. */
+export async function exchangeCode(input: {
+  code: string;
+  verifier: string;
+  clientId: string;
+  redirectUri: string;
+}): Promise<TokenReply | null> {
+  const challenge = createHash("sha256").update(input.verifier).digest("base64url");
+  return db.transaction(async (tx) => {
+    const byCode = eq(oauthAuthCodes.codeHash, sha256(input.code));
+    const [found] = await tx.select().from(oauthAuthCodes).where(byCode).limit(1);
+    if (!found || found.redirectUri !== input.redirectUri || found.codeChallenge !== challenge) return null;
+    if (!(await lockConnection(tx, found.connectionId, input.clientId))) return null;
+    const [used] = await tx
+      .update(oauthAuthCodes)
+      .set({ consumedAt: new Date() })
+      .where(and(byCode, isNull(oauthAuthCodes.consumedAt), gt(oauthAuthCodes.expiresAt, new Date())))
+      .returning({ connectionId: oauthAuthCodes.connectionId });
+    if (!used) {
+      // A code used twice may have leaked, so cut the whole connection.
+      if (found.consumedAt) await disconnect(tx, found.connectionId);
+      return null;
+    }
+    return issueTokens(tx, used.connectionId);
+  });
+}
+
+/** Swaps a refresh token for new tokens. An old one turning up later means it leaked: disconnect. */
+export async function refreshTokens(refresh: string, clientId: string): Promise<TokenReply | null> {
+  return db.transaction(async (tx) => {
+    const byToken = eq(oauthTokens.refreshTokenHash, sha256(refresh));
+    const [found] = await tx
+      .select({ connectionId: oauthTokens.connectionId })
+      .from(oauthTokens)
+      .where(byToken)
+      .limit(1);
+    if (!found || !(await lockConnection(tx, found.connectionId, clientId))) return null;
+    // Read again now that no other request can change it.
+    const [token] = await tx.select().from(oauthTokens).where(byToken).limit(1);
+    if (!token || token.refreshExpiresAt < new Date()) return null;
+    if (token.replacedAt) {
+      if (Date.now() - token.replacedAt.getTime() > REFRESH_GRACE_SECONDS * 1000) {
+        await disconnect(tx, token.connectionId);
+        return null;
+      }
+    } else {
+      await tx.update(oauthTokens).set({ replacedAt: new Date() }).where(eq(oauthTokens.id, token.id));
+    }
+    return issueTokens(tx, token.connectionId);
+  });
+}
+
+export interface AppIdentity {
+  connectionId: string;
+  userId: string;
+  access: AccessLevel;
+}
+
+/** Whose request this is and what the app may do, or null. */
+export async function resolveAccessToken(token: string): Promise<AppIdentity | null> {
   const [row] = await db
-    .select()
+    .select({
+      connectionId: oauthConnections.id,
+      userId: oauthConnections.userId,
+      access: oauthConnections.access,
+      lastUsedAt: oauthConnections.lastUsedAt,
+      email: users.email,
+    })
     .from(oauthTokens)
+    .innerJoin(oauthConnections, eq(oauthTokens.connectionId, oauthConnections.id))
+    .innerJoin(users, eq(oauthConnections.userId, users.id))
     .where(
       and(
-        eq(oauthTokens.accessTokenHash, hash),
+        eq(oauthTokens.accessTokenHash, sha256(token)),
         gt(oauthTokens.accessExpiresAt, new Date()),
-        isNull(oauthTokens.revokedAt),
+        isNull(oauthTokens.replacedAt),
+        isNull(oauthConnections.revokedAt),
       ),
     )
     .limit(1);
-  return row ?? null;
+  const access = toAccessLevel(row?.access);
+  if (!row || !access || !isAllowedEmail(row.email)) return null;
+  if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > 60_000) {
+    await db.update(oauthConnections).set({ lastUsedAt: new Date() }).where(eq(oauthConnections.id, row.connectionId));
+  }
+  return { connectionId: row.connectionId, userId: row.userId, access };
 }
 
-export async function rotateRefresh(refresh: string): Promise<OAuthToken | null> {
-  const hash = sha256(refresh);
-  const [row] = await db
-    .select()
-    .from(oauthTokens)
+/** The app says it is done (RFC 7009): disconnect it, whichever of its tokens it sends. */
+export async function revokeByToken(token: string): Promise<void> {
+  const hash = sha256(token);
+  await db.transaction(async (tx) => {
+    for (const column of [oauthTokens.accessTokenHash, oauthTokens.refreshTokenHash]) {
+      const [row] = await tx
+        .select({ connectionId: oauthTokens.connectionId })
+        .from(oauthTokens)
+        .where(eq(column, hash))
+        .limit(1);
+      if (row) await disconnect(tx, row.connectionId);
+    }
+  });
+}
+
+/** Apps this person has connected. Ones that never finished connecting are left out. */
+export async function listConnections(userId: string) {
+  return db
+    .selectDistinct({
+      id: oauthConnections.id,
+      clientName: oauthConnections.clientName,
+      redirectHost: oauthConnections.redirectHost,
+      access: oauthConnections.access,
+      createdAt: oauthConnections.createdAt,
+      lastUsedAt: oauthConnections.lastUsedAt,
+    })
+    .from(oauthConnections)
+    .innerJoin(oauthAuthCodes, eq(oauthAuthCodes.connectionId, oauthConnections.id))
     .where(
       and(
-        eq(oauthTokens.refreshTokenHash, hash),
-        isNull(oauthTokens.revokedAt),
+        eq(oauthConnections.userId, userId),
+        isNull(oauthConnections.revokedAt),
+        isNotNull(oauthAuthCodes.consumedAt),
       ),
     )
-    .limit(1);
-  if (!row) return null;
-  if (row.refreshExpiresAt && row.refreshExpiresAt.getTime() < Date.now()) return null;
-  await db
-    .update(oauthTokens)
-    .set({ revokedAt: new Date() })
-    .where(eq(oauthTokens.id, row.id));
-  return row;
+    .orderBy(desc(oauthConnections.createdAt));
 }
 
-export async function revokeByAccessToken(access: string): Promise<void> {
-  const hash = sha256(access);
+export async function revokeConnection(userId: string, id: string): Promise<void> {
   await db
-    .update(oauthTokens)
+    .update(oauthConnections)
     .set({ revokedAt: new Date() })
-    .where(eq(oauthTokens.accessTokenHash, hash));
-}
-
-export async function revokeByRefreshToken(refresh: string): Promise<void> {
-  const hash = sha256(refresh);
-  await db
-    .update(oauthTokens)
-    .set({ revokedAt: new Date() })
-    .where(eq(oauthTokens.refreshTokenHash, hash));
+    .where(
+      and(eq(oauthConnections.id, id), eq(oauthConnections.userId, userId), isNull(oauthConnections.revokedAt)),
+    );
 }

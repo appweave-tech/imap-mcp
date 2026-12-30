@@ -74,7 +74,7 @@ export function ConnectGuide({ mcpUrl }: { mcpUrl: string }) {
             <div className="step-body">
               <p>
                 Give it a name (e.g. <em>Email</em>) and confirm. Claude opens a ZITADEL
-                window so you can sign in to this server.
+                window so you can sign in to this server, then choose what Claude may do.
               </p>
             </div>
           </li>
@@ -126,7 +126,7 @@ export function ConnectGuide({ mcpUrl }: { mcpUrl: string }) {
             <div className="step-body">
               <p>
                 The tools hammer in the composer now shows <strong>email-mcp</strong>
-                with 17 tools (list, search, send, flag, move, …).
+                with the tools you allowed (list, search, draft, …).
               </p>
             </div>
           </li>

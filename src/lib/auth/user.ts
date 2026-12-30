@@ -10,21 +10,26 @@ export async function requireBrowserSession(returnTo: string): Promise<void> {
 }
 
 export async function getCurrentUserRowId(): Promise<string | null> {
-  const identity = (await auth())?.authIdentity;
-  if (!identity) return null;
+  const session = await auth();
+  const identity = session?.authIdentity;
+  const email = session?.user?.email;
+  if (!identity || !email) return null;
 
   const findUser = () => db
-    .select({ id: users.id })
+    .select({ id: users.id, email: users.email })
     .from(users)
     .where(eq(users.authIdentity, identity))
     .limit(1);
 
   const [existing] = await findUser();
-  if (existing) return existing.id;
+  if (existing) {
+    if (existing.email !== email) await db.update(users).set({ email }).where(eq(users.id, existing.id));
+    return existing.id;
+  }
 
   const [created] = await db
     .insert(users)
-    .values({ authIdentity: identity })
+    .values({ authIdentity: identity, email })
     .onConflictDoNothing({ target: users.authIdentity })
     .returning({ id: users.id });
 

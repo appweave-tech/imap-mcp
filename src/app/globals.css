@@ -534,3 +534,21 @@ kbd {
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+.choice {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.choice:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.choice input {
+  margin-top: 5px;
+  width: auto;
+}

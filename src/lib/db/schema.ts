@@ -17,6 +17,8 @@ export const users = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     // Keep the existing column so deployments can reuse their database.
     authIdentity: text("clerk_user_id").notNull(),
+    // Checked against ALLOWED_EMAILS on every app request, so removing someone cuts their apps off too.
+    email: text("email"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("users_clerk_user_id_idx").on(t.authIdentity)],
@@ -51,54 +53,59 @@ export const mailAccounts = pgTable(
   (t) => [index("mail_accounts_user_id_idx").on(t.userId)],
 );
 
-export const oauthClients = pgTable("oauth_clients", {
-  id: text("id").primaryKey(),
-  clientSecretHash: text("client_secret_hash"),
-  redirectUris: text("redirect_uris").array().notNull(),
-  name: text("name"),
-  tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull().default("none"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
-
-export const oauthAuthCodes = pgTable(
-  "oauth_auth_codes",
-  {
-    code: text("code").primaryKey(),
-    clientId: text("client_id").notNull(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    redirectUri: text("redirect_uri").notNull(),
-    codeChallenge: text("code_challenge").notNull(),
-    codeChallengeMethod: text("code_challenge_method").notNull(),
-    scope: text("scope"),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    consumedAt: timestamp("consumed_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t) => [index("oauth_auth_codes_expires_at_idx").on(t.expiresAt)],
-);
-
-export const oauthTokens = pgTable(
-  "oauth_tokens",
+/** One row per app a person allowed. Disconnecting it stops every token it holds. */
+export const oauthConnections = pgTable(
+  "oauth_connections",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    accessTokenHash: text("access_token_hash").notNull(),
-    refreshTokenHash: text("refresh_token_hash"),
-    clientId: text("client_id").notNull(),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    scope: text("scope"),
-    accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }).notNull(),
-    refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }),
+    clientId: text("client_id").notNull(),
+    clientName: text("client_name").notNull(),
+    redirectHost: text("redirect_host").notNull(),
+    // An AccessLevel. Anything else is refused.
+    access: text("access").notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
+  (t) => [index("oauth_connections_user_id_idx").on(t.userId)],
+);
+
+export const oauthAuthCodes = pgTable(
+  "oauth_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => oauthConnections.id, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (t) => [index("oauth_codes_connection_id_idx").on(t.connectionId)],
+);
+
+export const oauthTokens = pgTable(
+  "oauth_connection_tokens",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => oauthConnections.id, { onDelete: "cascade" }),
+    accessTokenHash: text("access_token_hash").notNull(),
+    refreshTokenHash: text("refresh_token_hash").notNull(),
+    accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }).notNull(),
+    refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }).notNull(),
+    replacedAt: timestamp("replaced_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
   (t) => [
-    uniqueIndex("oauth_tokens_access_token_hash_idx").on(t.accessTokenHash),
-    index("oauth_tokens_refresh_token_hash_idx").on(t.refreshTokenHash),
-    index("oauth_tokens_user_id_idx").on(t.userId),
+    uniqueIndex("oauth_connection_tokens_access_idx").on(t.accessTokenHash),
+    uniqueIndex("oauth_connection_tokens_refresh_idx").on(t.refreshTokenHash),
+    index("oauth_connection_tokens_connection_id_idx").on(t.connectionId),
   ],
 );
 
@@ -129,6 +136,3 @@ export type MailAccount = typeof mailAccounts.$inferSelect;
 export type NewMailAccount = typeof mailAccounts.$inferInsert;
 export type CalendarAccount = typeof calendarAccounts.$inferSelect;
 export type NewCalendarAccount = typeof calendarAccounts.$inferInsert;
-export type OAuthClient = typeof oauthClients.$inferSelect;
-export type OAuthAuthCode = typeof oauthAuthCodes.$inferSelect;
-export type OAuthToken = typeof oauthTokens.$inferSelect;

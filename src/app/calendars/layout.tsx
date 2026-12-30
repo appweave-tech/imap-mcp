@@ -21,6 +21,9 @@ export default async function CalendarsLayout({ children }: { children: React.Re
           <Link href="/connect" className="btn btn-ghost btn-sm">
             Connect to Claude
           </Link>
+          <Link href="/connect/apps" className="btn btn-ghost btn-sm">
+            Connected apps
+          </Link>
           <SignOutButton />
         </div>
       </nav>
