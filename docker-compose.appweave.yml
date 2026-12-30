@@ -1,0 +1,54 @@
+# AppWeave production stack (Komodo + Traefik).
+# The upstream docker-compose.yml is left alone so upstream merges stay clean.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mcp
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_DB: mcp
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U mcp -d mcp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - internal
+
+  app:
+    image: registry.appweave.tech/appweave-labs/docker/imap-mcp:${IMAGE_TAG:-main}
+    environment:
+      NEXT_PUBLIC_APP_URL: https://mail-mcp.appweave.tech
+      AUTH_URL: https://mail-mcp.appweave.tech
+      AUTH_ZITADEL_ISSUER: ${AUTH_ZITADEL_ISSUER:?set AUTH_ZITADEL_ISSUER}
+      AUTH_ZITADEL_ID: ${AUTH_ZITADEL_ID:?set AUTH_ZITADEL_ID}
+      AUTH_ZITADEL_SECRET: ${AUTH_ZITADEL_SECRET:?set AUTH_ZITADEL_SECRET}
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
+      # Encrypts the saved mailbox passwords. Back it up: losing it means re-adding every mailbox.
+      MCP_MASTER_KEY: ${MCP_MASTER_KEY:?set MCP_MASTER_KEY}
+      DATABASE_URL: postgres://mcp:${DB_PASSWORD}@db:5432/mcp
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - internal
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.mail-mcp.rule: Host(`mail-mcp.appweave.tech`)
+      traefik.http.routers.mail-mcp.entrypoints: websecure
+      traefik.http.routers.mail-mcp.tls.certresolver: le
+      traefik.http.services.mail-mcp.loadbalancer.server.port: "3000"
+
+networks:
+  internal:
+  proxy:
+    external: true
+
+volumes:
+  pgdata:
