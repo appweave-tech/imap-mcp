@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildMcpServer } from "@/lib/mcp/server";
-import { resolveAccessToken, appBaseUrl } from "@/lib/auth/oauth";
+import { resolveAccessToken, appBaseUrl, type AppIdentity } from "@/lib/auth/oauth";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ function unauthorized(description: string) {
 }
 
 async function authenticate(req: Request): Promise<
-  | { ok: true; userId: string }
+  | { ok: true; app: AppIdentity }
   | { ok: false; response: NextResponse }
 > {
   const header = req.headers.get("authorization");
@@ -28,18 +28,18 @@ async function authenticate(req: Request): Promise<
     return { ok: false, response: unauthorized("missing bearer token") };
   }
   const token = header.slice(7).trim();
-  const row = await resolveAccessToken(token);
-  if (!row) {
+  const app = await resolveAccessToken(token);
+  if (!app) {
     return { ok: false, response: unauthorized("invalid or expired token") };
   }
-  return { ok: true, userId: row.userId };
+  return { ok: true, app };
 }
 
 async function handle(req: Request) {
   const auth = await authenticate(req);
   if (!auth.ok) return auth.response;
 
-  const server = buildMcpServer({ userId: auth.userId });
+  const server = buildMcpServer({ userId: auth.app.userId, access: auth.app.access });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

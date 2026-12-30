@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import type { AccessLevel } from "@/lib/auth/access";
 import { db } from "@/lib/db";
 import {
   mailAccounts,
@@ -15,6 +16,7 @@ import { isCalendarExposed } from "@/lib/caldav";
 
 export interface McpContext {
   userId: string;
+  access: AccessLevel;
 }
 
 export async function listUserAccounts(userId: string) {

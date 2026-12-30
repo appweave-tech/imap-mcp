@@ -1,9 +1,9 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type SendMailOptions } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 import DOMPurify from "isomorphic-dompurify";
 import { decrypt } from "@/lib/crypto";
 import type { MailAccount } from "@/lib/db/schema";
-import { saveToSentFolder, type AccountLike } from "@/lib/imap";
+import { appendDraft, saveToSentFolder, type AccountLike } from "@/lib/imap";
 
 export type SmtpAccountLike = Pick<
   MailAccount,
@@ -40,6 +40,8 @@ function buildTransport(acc: SmtpAccountLike) {
     host: acc.smtpHost,
     port: acc.smtpPort,
     secure: acc.smtpSecure,
+    // Without implicit TLS, insist on STARTTLS so the password is never sent in the clear.
+    requireTLS: !acc.smtpSecure,
     auth: {
       user: acc.smtpUser,
       pass: decrypt(acc.smtpPasswordEnc),
@@ -133,14 +135,16 @@ function escapeHtml(s: string): string {
 }
 
 function buildRawMime(
-  mailOptions: Parameters<typeof nodemailer.createTransport>[0] extends never
-    ? never
-    : Parameters<nodemailer.Transporter["sendMail"]>[0],
-): Promise<{ raw: Buffer; envelope: nodemailer.SendMailOptions["envelope"]; messageId: string }> {
+  mailOptions: SendMailOptions,
+  opts: { keepBcc?: boolean } = {},
+): Promise<{ raw: Buffer; envelope: SendMailOptions["envelope"]; messageId: string }> {
   return new Promise((resolve, reject) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const composer = new MailComposer(mailOptions as any);
     const node = composer.compile();
+    // A draft must remember its Bcc; a sent message must not reveal it.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (opts.keepBcc) (node as any).keepBcc = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const envelope = (node as any).getEnvelope();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -152,31 +156,45 @@ function buildRawMime(
   });
 }
 
+function buildMailOptions(acc: SmtpAccountLike, input: SendMailInput): SendMailOptions {
+  const { text, html } = appendSignature(acc, input);
+  return {
+    from: buildFromAddress(acc),
+    to: input.to.join(", "),
+    cc: input.cc?.join(", "),
+    bcc: input.bcc?.join(", "),
+    subject: input.subject,
+    text,
+    html,
+    inReplyTo: input.inReplyTo,
+    references: input.references?.join(" "),
+    attachments: input.attachments?.map((a) => ({
+      filename: a.filename,
+      content: Buffer.from(a.contentBase64, "base64"),
+      contentType: a.contentType,
+      cid: a.contentId,
+      contentDisposition: a.isInline ? "inline" : "attachment",
+    })),
+  };
+}
+
+/** Writes the message to the Drafts folder for the person to review and send. Nothing is sent. */
+export async function saveDraft(
+  acc: SmtpAccountLike,
+  input: SendMailInput,
+): Promise<{ saved: true; folder: string; uid: number | null; messageId: string }> {
+  const { raw, messageId } = await buildRawMime(buildMailOptions(acc, input), { keepBcc: true });
+  const { folder, uid } = await appendDraft(acc, raw);
+  return { saved: true, folder, uid, messageId };
+}
+
 export async function sendMail(
   acc: SmtpAccountLike,
   input: SendMailInput,
 ): Promise<SendMailResult> {
   const transport = buildTransport(acc);
   try {
-    const { text, html } = appendSignature(acc, input);
-    const mailOptions: nodemailer.SendMailOptions = {
-      from: buildFromAddress(acc),
-      to: input.to.join(", "),
-      cc: input.cc?.join(", "),
-      bcc: input.bcc?.join(", "),
-      subject: input.subject,
-      text,
-      html,
-      inReplyTo: input.inReplyTo,
-      references: input.references?.join(" "),
-      attachments: input.attachments?.map((a) => ({
-        filename: a.filename,
-        content: Buffer.from(a.contentBase64, "base64"),
-        contentType: a.contentType,
-        cid: a.contentId,
-        contentDisposition: a.isInline ? "inline" : "attachment",
-      })),
-    };
+    const mailOptions = buildMailOptions(acc, input);
 
     // Compose the raw MIME once so we can both feed it to SMTP and APPEND
     // the exact same bytes to IMAP — guarantees the Sent copy matches what

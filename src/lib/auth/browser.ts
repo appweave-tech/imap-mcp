@@ -9,7 +9,7 @@ export function localReturnPath(callbackUrl: string | undefined): string {
   try {
     const url = new URL(callbackUrl, origin);
     const protectedPage = /^\/(accounts|calendars|connect)(?:\/|$)/.test(url.pathname);
-    if (url.origin === origin && (protectedPage || url.pathname === "/api/oauth/authorize")) {
+    if (url.origin === origin && (protectedPage || url.pathname === "/authorize")) {
       return url.pathname + url.search;
     }
   } catch {

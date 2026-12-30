@@ -3,7 +3,7 @@
 > Self-hosted remote **MCP server** that lets an AI (Claude, etc.) read, search and send email through **multiple IMAP/SMTP accounts**, and read/write the user's calendar through **CalDAV** — authenticated via **ZITADEL**.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Built with Next.js](https://img.shields.io/badge/Next.js-15-black)](https://nextjs.org)
+[![Built with Next.js](https://img.shields.io/badge/Next.js-16-black)](https://nextjs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)](https://www.typescriptlang.org/)
 [![MCP](https://img.shields.io/badge/Model%20Context%20Protocol-2025--06--18-green)](https://modelcontextprotocol.io)
 
@@ -31,7 +31,7 @@ One container, one domain, your server, your keys.
 - 📬 Unlimited IMAP/SMTP accounts per user, each with its own **HTML signature** (Tiptap editor, DOMPurify-sanitized)
 - 🗓️ Unlimited **CalDAV calendar accounts** per user — list/read/create/update/delete events and find free slots, fully timezone-aware (TZID + DST-correct recurrences). Choose per account which calendars MCP clients can use
 - 🔒 Credentials encrypted with **AES-256-GCM**; OAuth tokens stored as **SHA-256** hashes only
-- 🧰 **27 MCP tools**: 19 email tools (list/read/search/send/reply/flag/move/folder ops) + 8 calendar tools (`list_calendar_accounts`, `list_calendars`, `list_events`, `get_event`, `create_event`, `update_event`, `delete_event`, `find_free_slots`)
+- 🧰 **28 MCP tools**: 20 email tools (list/read/search/draft/send/reply/flag/move/folder ops) + 8 calendar tools (`list_calendar_accounts`, `list_calendars`, `list_events`, `get_event`, `create_event`, `update_event`, `delete_event`, `find_free_slots`)
 - 🧪 **Test connection from the list** (IMAP `NOOP` + SMTP `VERIFY`, CalDAV principal-discovery) with per-account status badges and actionable error hints
 - 📨 **Quick Gmail setup** — add one or several Gmail accounts with just an email address and app password
 - ⚡ **Provider presets** on account creation: Gmail, Outlook / Microsoft 365, iCloud, Yahoo, Fastmail, OVH for email — iCloud, Fastmail, Nextcloud, OVH, Baïkal/generic for calendars
@@ -47,7 +47,7 @@ One container, one domain, your server, your keys.
 │   MCP client    │ ◀────────────────────────▶ │  /api/oauth/*            │
 │ (Claude, …)     │   Bearer-auth'd JSON-RPC   │  /api/mcp   ← tools      │
 └─────────────────┘                            │                          │
-                                               │   Next.js 15 (App Router)│
+                                               │   Next.js 16 (App Router)│
 ┌─────────────────┐   ZITADEL-backed session            │   /accounts  ← web UI    │
 │     Browser     │ ─────────────────────────▶ │                          │
 └─────────────────┘                            └──────────────┬───────────┘
@@ -69,7 +69,7 @@ The MCP authorization endpoint uses the browser session established through ZITA
 
 | Concern      | Choice                                                  |
 | -------------- | ------------------------------------------------------- |
-| Framework      | Next.js 15 (App Router), React 19                       |
+| Framework      | Next.js 16 (App Router), React 19                       |
 | Language       | TypeScript (strict)                                     |
 | Human auth     | [Auth.js](https://authjs.dev/getting-started/providers/zitadel) and ZITADEL|
 | Database       | PostgreSQL 16                                           |
@@ -104,6 +104,7 @@ enable Development Mode on the ZITADEL application.
 | `AUTH_ZITADEL_ISSUER` | Exact issuer URL from your ZITADEL discovery document |
 | `AUTH_ZITADEL_ID` | Web application's client ID |
 | `AUTH_ZITADEL_SECRET` | Web application's client secret |
+| `ALLOWED_EMAILS` | Emails that may sign in, separated by commas. Must be verified in ZITADEL. Empty lets nobody in. |
 | `SERVICE_PASSWORD_64_POSTGRES` | Coolify-generated Postgres password |
 | `SERVICE_REALBASE64_32_AUTH` | Coolify-generated session secret |
 | `SERVICE_REALBASE64_32_MCPMASTER` | Coolify-generated encryption key. Back it up. |
@@ -154,7 +155,7 @@ and copy-to-clipboard snippets for the three major Claude surfaces:
 
 1. Open **Settings → Connectors → Add custom connector**.
 2. Paste `https://<your-domain>/api/mcp`.
-3. Sign in with ZITADEL in the popup.
+3. Sign in with ZITADEL in the popup, choose what Claude may do, and press **Allow**.
 
 #### Claude Desktop
 
@@ -188,7 +189,7 @@ The client will:
 
 1. `GET /.well-known/oauth-protected-resource` — discover the auth server,
 2. `POST /api/oauth/register` — auto-register itself,
-3. open `/api/oauth/authorize` in a browser — you sign in with ZITADEL,
+3. open `/authorize` in a browser — you sign in with ZITADEL, then allow the app and choose its access level,
 4. `POST /api/oauth/token` — exchange the code for an access token,
 5. call `/api/mcp` with `Authorization: Bearer …`.
 
@@ -219,6 +220,18 @@ The Dockerfile sets a placeholder `DATABASE_URL` for the build and receives
 `NEXT_PUBLIC_APP_URL` as a build argument. Docker Compose uses that origin for
 `AUTH_URL` at runtime.
 
+## Access levels
+
+Each connected app gets one level, chosen on the approval page. See and disconnect apps at `/connect/apps`.
+
+| Level | Allows |
+| --- | --- |
+| Read only | Read and search email and calendars |
+| Read and draft (default) | Also save drafts, mark, flag, move and copy messages, create folders. Cannot send |
+| Full access | Also send, move messages to Trash, rename folders, change and delete calendar events |
+
+Tools outside the level are not offered to the app and calls to them are refused. No level can delete email for good.
+
 ## MCP tools
 
 ### Reading & searching
@@ -233,10 +246,11 @@ The Dockerfile sets a placeholder `DATABASE_URL` for the build and receives
 | `search_messages` | IMAP `SEARCH` by `from`, `to`, `subject`, `body`, date ranges, unread   |
 | `get_attachment`  | Return a signed 15-minute HTTPS download URL for an attachment (file never persisted on the MCP server). Images are also previewed inline. `inline_blob=true` opts into returning the raw base64 as an embedded MCP resource. |
 
-### Sending
+### Drafting and sending
 
 | Tool              | Purpose                                                                 |
 | ----------------- | ----------------------------------------------------------------------- |
+| `save_draft`      | Save an email or a threaded reply in the Drafts folder. Sends nothing.  |
 | `send_message`    | Send via the account's SMTP, appending the HTML signature and base64 attachments; the sent copy is IMAP-appended to the Sent folder (skipped on Gmail, which saves it automatically). |
 | `reply_message`   | Reply preserving `In-Reply-To` / `References`; same Sent-folder behavior as `send_message`. |
 
@@ -256,10 +270,9 @@ The Dockerfile sets a placeholder `DATABASE_URL` for the build and receives
 | ----------------- | ----------------------------------------------------------------------- |
 | `move_messages`   | Move UIDs from one folder to another                                    |
 | `copy_messages`   | Copy UIDs to another folder without removing the original               |
-| `delete_messages` | Move to Trash by default; `permanent: true` expunges                    |
+| `delete_messages` | Move to Trash. Never deletes for good                                   |
 | `create_folder`   | Create a new IMAP mailbox (supports hierarchical paths)                 |
 | `rename_folder`   | Rename or reparent a mailbox                                            |
-| `delete_folder`   | Delete a mailbox (INBOX is rejected)                                    |
 
 ### Calendar (CalDAV)
 
@@ -331,7 +344,7 @@ The `users.clerk_user_id` column retains its original name for compatibility
 with existing databases. New rows store the ZITADEL identity in that column.
 
 ```
-users(id, clerk_user_id UNIQUE)
+users(id, clerk_user_id UNIQUE, email)
 mail_accounts(id, user_id, label, email,
               imap_{host,port,secure,user,password_enc},
               smtp_{host,port,secure,user,password_enc},
@@ -340,11 +353,13 @@ calendar_accounts(id, user_id, label,
                   caldav_url, username, password_enc,
                   default_calendar_url, exposed_calendar_urls,
                   color, is_default)
-oauth_clients(id, client_secret_hash, redirect_uris[], token_endpoint_auth_method)
-oauth_auth_codes(code, client_id, user_id, redirect_uri,
-                 code_challenge, code_challenge_method, expires_at, consumed_at)
-oauth_tokens(id, access_token_hash UNIQUE, refresh_token_hash,
-             client_id, user_id, access_expires_at, refresh_expires_at, revoked_at)
+oauth_connections(id, user_id, client_id, client_name, redirect_host,
+                  access, last_used_at, revoked_at)
+oauth_codes(code_hash, connection_id, redirect_uri, code_challenge,
+            expires_at, consumed_at)
+oauth_connection_tokens(id, connection_id, access_token_hash UNIQUE,
+                        refresh_token_hash UNIQUE, access_expires_at,
+                        refresh_expires_at, replaced_at)
 ```
 
 ## Security notes
@@ -352,7 +367,12 @@ oauth_tokens(id, access_token_hash UNIQUE, refresh_token_hash,
 - Master key: AES-256-GCM, IV per ciphertext, authenticated. Ciphertext = `base64(iv(12) ‖ ct ‖ tag(16))`.
 - Passwords are never returned from the REST API — only their encrypted blob is stored.
 - Access tokens are **opaque** random strings; DB stores only their SHA-256.
-- Refresh tokens rotate on every use (old one is revoked).
+- Refresh tokens rotate on every use. An old one used again after a minute means it leaked, so the app is disconnected. The same goes for a login code used twice.
+- Only emails in `ALLOWED_EMAILS` can sign in. Removing one ends that person's session and cuts off their apps.
+- Apps can only return to Claude's callback URLs or to `localhost`, and a signed-in person must approve each one. Other sites can't frame the approval page.
+- Registering an app stores nothing: the client ID carries its details, signed with a key derived from `MCP_MASTER_KEY`.
+- Mailbox passwords are only sent over TLS. A server that doesn't offer it is refused.
+- Email content is written by other people and may try to instruct the AI. Prefer **Read and draft**, so nothing is sent without you.
 - Signatures pass through DOMPurify server-side before storage *and* before being injected into outgoing mail.
 - Attachment download URLs are HMAC-SHA256-signed (separate key derived from `MCP_MASTER_KEY`) and expire in 15 minutes. They encode `{userId, accountId, folder, uid, index, exp}` — tampering is rejected in constant time, expired tokens are refused. Files are never written to disk on the MCP server; each request streams directly from IMAP and is garbage-collected after the response.
 - The `/api/mcp` endpoint always returns `WWW-Authenticate: Bearer resource_metadata="…"` on 401, per RFC 9728.

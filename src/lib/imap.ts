@@ -13,6 +13,8 @@ function buildClient(acc: AccountLike): ImapFlow {
     host: acc.imapHost,
     port: acc.imapPort,
     secure: acc.imapSecure,
+    // Without implicit TLS, insist on STARTTLS so the password is never sent in the clear.
+    ...(acc.imapSecure ? {} : { doSTARTTLS: true }),
     auth: {
       user: acc.imapUser,
       pass: decrypt(acc.imapPasswordEnc),
@@ -472,6 +474,10 @@ export async function setMessageFlags(
   uids: number[],
   opts: { add?: string[]; remove?: string[] },
 ): Promise<FlagMutationResult> {
+  // \\Deleted marks a message for permanent removal the next time any mail app cleans up the folder.
+  if ([...(opts.add ?? []), ...(opts.remove ?? [])].some((flag) => /^\\?deleted$/i.test(flag))) {
+    throw new Error("The \\Deleted flag isn't available. Use delete_messages to move messages to Trash.");
+  }
   return withImap(acc, async (client) => {
     const lock = await client.getMailboxLock(folder);
     try {
@@ -576,39 +582,52 @@ async function findTrashFolder(client: ImapFlow): Promise<string | null> {
   return byName?.path ?? null;
 }
 
-export interface DeleteResult {
-  deleted: number;
-  moved_to_trash: boolean;
-  trash_folder?: string | null;
+export interface TrashResult {
+  moved: number;
+  trash_folder: string;
 }
 
-export async function deleteMessages(
+/** Moves messages to Trash. Never deletes for good: without a Trash folder it refuses. */
+export async function trashMessages(
   acc: AccountLike,
   folder: string,
   uids: number[],
-  opts: { permanent?: boolean } = {},
-): Promise<DeleteResult> {
+): Promise<TrashResult> {
   return withImap(acc, async (client) => {
-    const range = uidRange(uids);
-    if (!opts.permanent) {
-      const trash = await findTrashFolder(client);
-      if (trash && trash !== folder) {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          await client.messageMove(range, trash, { uid: true });
-        } finally {
-          lock.release();
-        }
-        return { deleted: uids.length, moved_to_trash: true, trash_folder: trash };
-      }
+    const trash = await findTrashFolder(client);
+    if (!trash) throw new Error("This mailbox has no Trash folder, so nothing was deleted.");
+    if (trash === folder) {
+      throw new Error("These messages are already in Trash. Delete them for good in your mail app.");
     }
     const lock = await client.getMailboxLock(folder);
     try {
-      await client.messageDelete(range, { uid: true });
-      return { deleted: uids.length, moved_to_trash: false, trash_folder: null };
+      await client.messageMove(uidRange(uids), trash, { uid: true });
     } finally {
       lock.release();
     }
+    return { moved: uids.length, trash_folder: trash };
+  });
+}
+
+async function findDraftsFolder(client: ImapFlow): Promise<string | null> {
+  const all = await client.list();
+  const byUse = all.find((f) => f.specialUse === "\\Drafts");
+  if (byUse) return byUse.path;
+  return all.find((f) => /^(drafts?|brouillons|entw[uü]rfe|borradores|bozze)$/i.test(f.name))?.path ?? null;
+}
+
+export async function appendDraft(
+  acc: AccountLike,
+  rawMime: Buffer,
+): Promise<{ folder: string; uid: number | null }> {
+  return withImap(acc, async (client) => {
+    let folder = await findDraftsFolder(client);
+    if (!folder) {
+      await client.mailboxCreate("Drafts");
+      folder = "Drafts";
+    }
+    const res = await client.append(folder, rawMime, ["\\Draft", "\\Seen"]);
+    return { folder, uid: (res && res.uid) || null };
   });
 }
 
@@ -627,12 +646,5 @@ export async function renameFolder(
   return withImap(acc, async (client) => {
     await client.mailboxRename(from, to);
     return { from, to };
-  });
-}
-
-export async function deleteFolder(acc: AccountLike, path: string): Promise<{ path: string }> {
-  return withImap(acc, async (client) => {
-    await client.mailboxDelete(path);
-    return { path };
   });
 }

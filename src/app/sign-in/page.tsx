@@ -15,7 +15,13 @@ export default async function SignInPage({
     <main className="container">
       <section className="hero">
         <h1>Sign in to IMAP MCP</h1>
-        {error && <p role="alert">Sign-in failed. Try again or contact your administrator.</p>}
+        {error && (
+          <p role="alert">
+            {error === "AccessDenied"
+              ? "Sign-in failed. This account isn’t on the allowed list, or its email isn’t verified."
+              : "Sign-in failed. Try again or contact your administrator."}
+          </p>
+        )}
         <form action={async () => {
           "use server";
           await signIn("zitadel", { redirectTo: returnTo });
