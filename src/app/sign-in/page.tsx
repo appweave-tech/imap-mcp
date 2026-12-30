@@ -2,6 +2,13 @@ import { redirect } from "next/navigation";
 import { auth, signIn } from "@/auth";
 import { localReturnPath } from "@/lib/auth/browser";
 
+const REASONS: Record<string, string> = {
+  EmailUnverified: "The email on this account isn’t verified in ZITADEL.",
+  EmailNotAllowed: "This email isn’t on the allowed list.",
+  RoleMissing: "This account doesn’t have the role this server needs. Ask your administrator for it in ZITADEL.",
+  RefreshTokenMissing: "ZITADEL sent no refresh token. Turn on the Refresh Token grant type for this application.",
+};
+
 export default async function SignInPage({
   searchParams,
 }: {
@@ -17,9 +24,7 @@ export default async function SignInPage({
         <h1>Sign in to IMAP MCP</h1>
         {error && (
           <p role="alert">
-            {error === "AccessDenied"
-              ? "Sign-in failed. This account isn’t on the allowed list, or its email isn’t verified."
-              : "Sign-in failed. Try again or contact your administrator."}
+            Sign-in failed. {REASONS[error] ?? "Try again or contact your administrator."}
           </p>
         )}
         <form action={async () => {

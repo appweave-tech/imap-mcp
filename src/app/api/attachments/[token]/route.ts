@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { verifyAttachmentToken } from "@/lib/auth/attachmentToken";
+import { permittedUser } from "@/lib/auth/permission";
 import { getAttachment } from "@/lib/imap";
 import { loadAccount } from "@/lib/mcp/context";
 
@@ -18,6 +19,10 @@ export async function GET(
   const payload = verifyAttachmentToken(token);
   if (!payload) {
     return new NextResponse("invalid or expired token", { status: 403 });
+  }
+
+  if (!(await permittedUser({ id: payload.userId }))) {
+    return new NextResponse("no access", { status: 403 });
   }
 
   const account = await loadAccount(payload.userId, payload.accountId);
